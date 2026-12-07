@@ -1,4 +1,5 @@
-import { hasReviewMarker, isUnprocessableError, postReview } from './github.js';
+import { hasReviewMarker, isUnprocessableError, listPostedLocations, postReview } from './github.js';
+import { splitByPosted } from './posted.js';
 import { quoteFindings } from './quote.js';
 import { buildReviewPost, renderReview } from './render.js';
 import { reviewWithClaude } from './review/claude.js';
@@ -19,10 +20,14 @@ export async function reviewPullRequest(config, request, log) {
         claudeSettingSources: config.claudeSettingSources,
     };
     try {
+        // 게시 모드에서만 이전 리뷰의 지적을 뺀다. dry-run 결과는 PR에 올라가지 않으므로 모든 지적을 담는다.
+        const postedLocations = dryRun ? [] : await listPostedLocations(pr.repo, pr.number);
         log(`작업 공간 준비: ${pr.repo}#${pr.number} @ ${sha.slice(0, 7)}`);
         const { workspace, cleanup } = await prepareWorkspace(config.cacheDir, pr, sha, config.maxDiffLines);
         const { truncated, diffLines, diffLineRanges } = workspace;
         let output;
+        let result;
+        let repeatedFindings;
         let quotes;
         try {
             log(`${engine} 리뷰 실행 (변경 파일 ${workspace.changedFiles.length}개, diff ${workspace.diffLines}줄)`);
@@ -30,8 +35,14 @@ export async function reviewPullRequest(config, request, log) {
             output = engine === 'claude'
                 ? await reviewWithClaude(workspace, prompt, settings)
                 : await reviewWithCodex(workspace, prompt, settings);
+            // 이전 리뷰에서 같은 코드 위치에 이미 게시한 지적은 프로그램이 뺀다. AI에는 이전 지적을 넘기지 않는다.
+            const { fresh, repeated } = splitByPosted(output.result.findings, postedLocations);
+            if (repeated.length > 0)
+                log(`이미 게시한 위치를 가리키는 지적 ${repeated.length}건은 다시 달지 않고 본문에 제목만 남김`);
+            result = { summary: output.result.summary, findings: fresh };
+            repeatedFindings = repeated;
             // 작업 공간을 지우기 전에 지적한 코드를 읽어 둔다.
-            quotes = await quoteFindings(workspace.dir, output.result.findings);
+            quotes = await quoteFindings(workspace.dir, result.findings);
         }
         finally {
             await cleanup();
@@ -43,16 +54,17 @@ export async function reviewPullRequest(config, request, log) {
             engine,
             model: output.model,
             durationMs,
-            result: output.result,
+            result,
             quotes,
             truncated,
             diffLines,
             customInstructions: config.reviewInstructions !== null,
+            repeatedFindings,
         };
         // 로컬 파일·표준 출력에는 모든 지적을 인용과 함께 담는다. PR에 올리는 내용은 이 본문의 일부다.
         const body = renderReview(renderInput);
         const outputPath = await saveReviewFile(config.stateDir, pr.repo, pr.number, sha, body);
-        const counts = countBySeverity(output.result.findings);
+        const counts = countBySeverity(result.findings);
         let posted = false;
         let commentUrl = null;
         let skippedReason;

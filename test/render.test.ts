@@ -167,3 +167,41 @@ describe('추가 리뷰 기준 표시', () => {
     assert.ok(body.indexOf('- 결과:') < body.indexOf('- 추가 리뷰 기준 적용'));
   });
 });
+
+describe('이전 리뷰의 지적 표시', () => {
+  const repeated = [
+    finding({ severity: 'P3', file: 'src/b.kt', line: 7, title: '낮은 심각도' }),
+    finding({ severity: 'P1', file: 'src/a.kt', line: 10, endLine: 12, title: '@team 높은 심각도' }),
+  ];
+
+  it('다시 달지 않은 지적이 없으면 아무것도 표시하지 않는다', () => {
+    const empty: ReviewResult = { summary: 's', findings: [] };
+    for (const body of [renderReview(input(empty)), renderReview({ ...input(empty), repeatedFindings: [] })]) {
+      assert.ok(!body.includes('이전 리뷰'));
+      assert.ok(!body.includes('<details>'));
+      assert.ok(body.includes('\n지적 사항이 없습니다.'));
+    }
+  });
+
+  it('다시 달지 않은 지적의 건수를 밝히고, 제목과 위치를 맺음 문구 앞에 접힌 목록으로 싣는다', () => {
+    const body = renderReview({ ...input({ summary: 's', findings: [] }), repeatedFindings: repeated });
+    assert.ok(body.includes('- 이전 리뷰에서 같은 코드 위치에 이미 게시한 지적 2건은 다시 달지 않았습니다.'));
+    assert.ok(body.includes('새로 지적할 사항이 없습니다.'));
+    assert.ok(!body.includes('\n지적 사항이 없습니다.'));
+    assert.ok(body.includes('<details>\n<summary>다시 달지 않은 지적 2건</summary>\n\n'));
+    // 심각도 순으로 적고, 제목 안의 멘션은 무력화한다.
+    assert.ok(body.includes('\n- 🟠 [P1] @\u200bteam 높은 심각도 (`src/a.kt:10-12`)\n- 🔵 [P3] 낮은 심각도 (`src/b.kt:7`)\n\n</details>\n\n---\n'));
+    // 심각도별 건수와 코드 인용은 새로 게시하는 지적만 다룬다.
+    assert.ok(body.includes('🔴 P0 0건 · 🟠 P1 0건 · 🟡 P2 0건 · 🔵 P3 0건'));
+    assert.ok(!body.includes('#### '));
+  });
+
+  it('새 지적은 평소대로 싣고, PR에 올리는 본문에도 접힌 목록을 넣는다', () => {
+    const result: ReviewResult = { summary: 's', findings: [finding({ file: 'src/a.kt', line: 30, title: '새 지적' })] };
+    const post = buildReviewPost({ ...input(result), repeatedFindings: repeated }, new Map([['src/a.kt', [{ start: 25, end: 40 }]]]));
+    assert.equal(post.comments.length, 1);
+    assert.ok(post.body.includes('지적 1건은 해당 코드 줄에 코멘트로 남겼습니다.'));
+    assert.ok(post.body.includes('<summary>다시 달지 않은 지적 2건</summary>'));
+    assert.ok(!post.body.includes('지적할 사항이 없습니다'));
+  });
+});

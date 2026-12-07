@@ -71,12 +71,16 @@ function renderBody(input, items, inlineCount) {
     if (input.customInstructions === true) {
         lines.push('- 추가 리뷰 기준 적용 (작성자 PC의 설정)');
     }
+    const repeatedFindings = input.repeatedFindings ?? [];
+    if (repeatedFindings.length > 0) {
+        lines.push(`- 이전 리뷰에서 같은 코드 위치에 이미 게시한 지적 ${repeatedFindings.length}건은 다시 달지 않았습니다. 제목은 아래에 접어 두었습니다.`);
+    }
     if (input.truncated) {
         lines.push(`- diff가 ${input.diffLines}줄이라 앞부분만 프롬프트에 넣었고, 나머지는 AI가 git으로 직접 읽었습니다.`);
     }
     lines.push('', `**요약** ${sanitize(input.result.summary)}`);
     if (input.result.findings.length === 0) {
-        lines.push('', '지적 사항이 없습니다.');
+        lines.push('', repeatedFindings.length > 0 ? '새로 지적할 사항이 없습니다.' : '지적 사항이 없습니다.');
     }
     if (inlineCount > 0) {
         lines.push('', `지적 ${inlineCount}건은 해당 코드 줄에 코멘트로 남겼습니다.`);
@@ -91,8 +95,27 @@ function renderBody(input, items, inlineCount) {
         if (finding.suggestion.trim() !== '')
             lines.push('', `제안: ${sanitize(finding.suggestion)}`);
     }
+    if (repeatedFindings.length > 0)
+        lines.push('', ...renderRepeatedFindings(repeatedFindings));
     lines.push('', '---', '<sub>리뷰엉이(review-owl)가 PR 작성자의 PC에서 실행한 결과입니다. P1 이상은 지적마다 반영 여부와 이유를 답글로 남겨 주세요.</sub>', '');
     return lines.join('\n');
+}
+/**
+ * 다시 달지 않은 지적을 제목만 접힌 목록으로 싣는다. 위치만 비교해 뺐으므로, 기존 코멘트와 다른 문제가 빠졌는지 읽는 사람이 확인할 수 있게 한다.
+ * 제목 줄을 `####`로 쓰지 않아, 다음 리뷰가 이 목록을 게시한 지적으로 다시 읽지 않는다.
+ */
+function renderRepeatedFindings(findings) {
+    const ordered = [...findings].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+    return [
+        '<details>',
+        `<summary>다시 달지 않은 지적 ${findings.length}건</summary>`,
+        '',
+        '같은 코드 위치에 이전 리뷰의 코멘트가 있어 다시 달지 않았습니다. 제목이 기존 코멘트와 다른 문제이면 이 목록에만 남아 있습니다.',
+        '',
+        ...ordered.map((finding) => `- ${severityLabel(finding.severity)} ${sanitize(finding.title)} (\`${sanitize(formatLocation(finding))}\`)`),
+        '',
+        '</details>',
+    ];
 }
 function renderCommentBody(finding, engine) {
     const lines = [`**${severityLabel(finding.severity)} ${sanitize(finding.title)}**`, '', sanitize(finding.detail)];

@@ -11,3 +11,7 @@ export function bodyHasMarkerFor(text, sha) {
     }
     return false;
 }
+/** 이 도구가 게시한 글인지 본다. 어느 커밋의 표식이든 있으면 true. */
+export function bodyHasMarker(text) {
+    return text.search(MARKER_PATTERN) !== -1;
+}

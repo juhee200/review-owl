@@ -1,6 +1,7 @@
 import { ExecError, runOk } from './exec.ts';
 import { validatePrNumber, validateRepo } from './config.ts';
 import { bodyHasMarkerFor } from './marker.ts';
+import { collectPostedLocations, parsePostedComments, parsePostedReviews, type PostedLocation } from './posted.ts';
 import type { ReviewPost } from './render.ts';
 
 export interface PullRequest {
@@ -80,6 +81,25 @@ export async function hasReviewMarker(repo: string, number: number, sha: string)
     ),
   );
   return bodies.some((text) => bodyHasMarkerFor(text, sha));
+}
+
+// --paginate는 --jq를 페이지마다 적용하므로, 한 줄에 한 건씩 내보내 이어 붙여도 읽을 수 있게 한다.
+const POSTED_REVIEW_JQ = '.[] | {id, body}';
+const POSTED_COMMENT_JQ = '.[] | {reviewId: .pull_request_review_id, replyTo: .in_reply_to_id, path, startLine: .start_line, line}';
+
+/**
+ * 이 PR의 이전 리뷰에서 이미 게시한 지적의 위치를 모은다. 새 커밋을 리뷰할 때 같은 위치의 지적을 다시 달지 않는 데 쓴다.
+ * 위치를 로컬에 저장하지 않고 PR 코멘트에서 읽는다. 커밋이 쌓여 줄이 밀리면 GitHub가 코멘트의 line을 최신 커밋 기준으로 옮겨 주기 때문이다.
+ */
+export async function listPostedLocations(repo: string, number: number): Promise<PostedLocation[]> {
+  validateRepo(repo);
+  const prNumber = validatePrNumber(number);
+  const list = (resource: string, jq: string): Promise<string> =>
+    runOk('gh', ['api', '--paginate', `repos/${repo}/pulls/${prNumber}/${resource}?per_page=100`, '--jq', jq], {
+      timeoutMs: GH_TIMEOUT_MS,
+    });
+  const [reviews, comments] = await Promise.all([list('reviews', POSTED_REVIEW_JQ), list('comments', POSTED_COMMENT_JQ)]);
+  return collectPostedLocations(parsePostedReviews(reviews), parsePostedComments(comments));
 }
 
 /**
