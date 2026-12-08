@@ -32,6 +32,8 @@ import { migrateFromLegacyName } from './migrate.ts';
 import { packageVersion, readPackageVersion, versionChanged } from './version.ts';
 import {
   installService,
+  isLaunchdService,
+  kickstartService,
   logPath,
   plistPath,
   removePlistIfScript,
@@ -78,6 +80,8 @@ const ACTION_LABEL: Record<Action, string> = { review: '리뷰 예정', wait: '�
 const SCRIPT_MISSING_GRACE_MS = 120_000;
 // 새 버전이 설치돼 다시 시작하려고 끝낼 때의 종료 코드(EX_TEMPFAIL). 0이 아니어야 launchd KeepAlive가 다시 시작한다.
 const UPDATED_EXIT_CODE = 75;
+// launchd에 다시 시작을 요청한 뒤 SIGTERM을 기다리는 시간. macOS 26에서 확인했을 때 SIGTERM은 요청 후 0.02초 안에 왔다.
+const RESTART_REQUEST_TIMEOUT_MS = 10_000;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 function log(message: string): void {
@@ -97,7 +101,10 @@ function formatCounts(counts: Record<Severity, number>): string {
 // 종료 신호를 받으면 실행 중인 AI·git 프로세스를 멈추고 worktree를 정리한 뒤 끝낸다.
 const controller = new AbortController();
 let interrupted = false;
+let restartRequested = false;
 function onSignal(signal: NodeJS.Signals): void {
+  // 새 버전으로 다시 시작하라고 launchd에 요청하면 launchd가 SIGTERM을 보낸다. 정리는 요청 전에 끝냈으므로 바로 끝낸다.
+  if (restartRequested) process.exit(UPDATED_EXIT_CODE);
   if (interrupted) process.exit(130);
   interrupted = true;
   log(`${signal} 수신: 실행 중인 작업을 정리하고 종료합니다. 한 번 더 누르면 즉시 종료합니다.`);
@@ -277,6 +284,26 @@ async function pollOnce(config: Config, values: CliValues, statePath: string, re
   return { pending, lastError };
 }
 
+/**
+ * 새 버전으로 다시 시작한다. 잠금과 상태 파일을 정리한 뒤에 부른다.
+ * launchd 자동 실행이면 launchd에 다시 시작을 요청한다. 0이 아닌 종료 코드만으로는 다시 시작되지 않을 때가 있다.
+ * 로그인 세션이 '요청 시 실행 전용'(launchctl print gui/<uid>의 on-demand count가 1 이상)이면
+ * launchd가 KeepAlive 재시작을 보류해 감시가 멈춘 채로 남는다. 요청에 의한 실행은 이때도 보류되지 않는다.
+ * launchd는 요청을 받으면 이 프로세스에 SIGTERM을 보내고, 끝난 뒤 새 코드로 띄운다. 5초 안에 끝나지 않으면 SIGKILL을 보낸다.
+ * launchctl은 이 프로세스가 끝날 때까지 돌아오지 않으므로, SIGTERM을 받은 onSignal이 끝낸다.
+ * launchd 자동 실행이 아니거나 요청이 실패하면 종료 코드 75로 끝나, KeepAlive 재시작에 맡긴다.
+ */
+async function restartUpdatedService(): Promise<void> {
+  process.exitCode = UPDATED_EXIT_CODE;
+  if (!isLaunchdService()) return;
+  restartRequested = true;
+  const result = await kickstartService({ timeoutMs: RESTART_REQUEST_TIMEOUT_MS }).catch(() => null);
+  // 여기까지 왔다면 launchd가 이 프로세스를 끝내지 않았다.
+  const reason = result === null ? 'launchctl 실행 실패' : result.timedOut ? '시간 초과' : `종료 코드 ${result.code}`;
+  const detail = result?.stderr.trim() ? `: ${result.stderr.trim().slice(-300)}` : '';
+  log(`launchd에 다시 시작을 요청하지 못했습니다 (${reason}${detail}). 종료 코드 ${UPDATED_EXIT_CODE}로 끝내 KeepAlive 재시작에 맡깁니다.`);
+}
+
 async function commandRun(initialConfig: Config, values: CliValues, configPath: string): Promise<void> {
   ensureReposConfigured(initialConfig, configPath);
   let config = initialConfig;
@@ -332,14 +359,14 @@ async function commandRun(initialConfig: Config, values: CliValues, configPath: 
     }
   })();
   // Homebrew는 cask 설치 후 명령을 샌드박스에서 실행해 launchd 작업을 다시 시작할 수 없다.
-  // 그래서 감시 프로세스가 조회마다 설치된 버전을 확인하고, 바뀌었으면 0이 아닌 코드로 끝내 launchd가 새 코드로 다시 시작하게 한다.
+  // 그래서 감시 프로세스가 조회마다 설치된 버전을 확인하고, 바뀌었으면 정리한 뒤 새 코드로 다시 시작한다(restartUpdatedService).
   // 파일을 교체하는 중(버전을 못 읽거나 CLI 파일이 없음)에는 끝내지 않는다. 셸 검사가 CLI 파일이 없으면 정상 종료해 재시작이 멈추기 때문이다.
   const startedVersion = packageVersion();
   const codeUpdated = (): boolean => {
     if (values.once || values.plan || scriptPath === null || !existsSync(scriptPath)) return false;
     const installed = readPackageVersion();
     if (!versionChanged(startedVersion, installed)) return false;
-    log(`새 버전 ${installed}이(가) 설치돼 종료합니다. 자동 실행이면 launchd가 새 버전으로 다시 시작합니다.`);
+    log(`새 버전 ${installed}이(가) 설치돼 다시 시작합니다. 자동 실행이 아니면 종료만 합니다.`);
     return true;
   };
   let scriptMissingSince: number | null = null;
@@ -370,6 +397,7 @@ async function commandRun(initialConfig: Config, values: CliValues, configPath: 
     }
   };
 
+  let updated = false;
   try {
     const mode = values.plan ? '판정만' : resolveDryRun(values, config) ? 'dry-run' : 'PR 게시';
     log(`감시 시작: ${config.repos.join(', ')} · ${config.pollIntervalSec}초 간격 · ${mode} · 엔진 ${resolveEngine(values, config)}`);
@@ -377,7 +405,7 @@ async function commandRun(initialConfig: Config, values: CliValues, configPath: 
     while (!controller.signal.aborted) {
       if (await scriptRemoved()) break;
       if (codeUpdated()) {
-        process.exitCode = UPDATED_EXIT_CODE;
+        updated = true;
         break;
       }
       const configError = await reloadConfig();
@@ -406,6 +434,7 @@ async function commandRun(initialConfig: Config, values: CliValues, configPath: 
     await reporter?.update({ phase: 'stopped', nextPollAt: null, current: null });
     await release();
   }
+  if (updated) await restartUpdatedService();
 }
 
 async function commandStatus(config: Config): Promise<void> {

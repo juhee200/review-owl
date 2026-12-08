@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   buildPlist,
   composePath,
+  isLaunchdService,
   parseLaunchctlPrint,
   parseProgramArguments,
   scriptPathFromArguments,
@@ -66,5 +67,14 @@ describe('service plist', () => {
   it('launchctl print 출력에서 상태를 읽는다', () => {
     const status = parseLaunchctlPrint('gui/501/x = {\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n}');
     assert.deepEqual(status, { state: 'running', pid: 4242, lastExitCode: '(never exited)' });
+  });
+
+  it('launchd가 이 라벨로 띄운 프로세스만 자동 실행 작업으로 본다', () => {
+    assert.equal(isLaunchdService({ XPC_SERVICE_NAME: SERVICE_LABEL }, 'darwin'), true);
+    // 터미널에서 실행하면 터미널 앱의 값이나 0이 들어 있다. 다른 작업을 다시 시작하지 않게 라벨이 같을 때만 인정한다.
+    assert.equal(isLaunchdService({ XPC_SERVICE_NAME: 'application.com.apple.Terminal.1.2' }, 'darwin'), false);
+    assert.equal(isLaunchdService({ XPC_SERVICE_NAME: '0' }, 'darwin'), false);
+    assert.equal(isLaunchdService({}, 'darwin'), false);
+    assert.equal(isLaunchdService({ XPC_SERVICE_NAME: SERVICE_LABEL }, 'linux'), false);
   });
 });

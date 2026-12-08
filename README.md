@@ -57,7 +57,7 @@ macOS 메뉴바 앱 기준으로 설치부터 첫 리뷰까지 4단계입니다.
 ### 1.2 CLI로 시작
 
 ```bash
-npm install -g --install-links git+https://github.com/juhee200/review-owl.git#v0.8.0
+npm install -g --install-links git+https://github.com/juhee200/review-owl.git#v0.8.1
 review-owl init                                      # 설정 파일 생성
 echo '{"repos":["owner/name"]}' | review-owl config set
 review-owl doctor                                    # 도구·로그인·설정 점검
@@ -189,7 +189,7 @@ brew install --cask juhee200/tap/review-owl
 GitHub 저장소에서 바로 설치합니다. 빌드된 `dist`가 저장소에 들어 있어 설치할 때 빌드하지 않습니다.
 
 ```bash
-npm install -g --install-links git+https://github.com/juhee200/review-owl.git#v0.8.0
+npm install -g --install-links git+https://github.com/juhee200/review-owl.git#v0.8.1
 review-owl init
 ```
 
@@ -351,7 +351,8 @@ review-owl service uninstall        # 해제
 - launchd는 셸의 PATH를 물려받지 않습니다. 그래서 등록할 때 node, gh, git, claude, codex의 경로를 찾아 plist에 넣습니다. 도구를 새로 설치하거나 옮겼다면 다시 등록하세요.
 - 로그는 `~/Library/Logs/review-owl/agent.log`에 남습니다.
 - 비정상 종료하면 다시 시작하고, 로그아웃이나 해제로 정상 종료하면 다시 시작하지 않습니다.
-- 앱이나 CLI를 새 버전으로 바꾸면, 감시 프로세스가 다음 조회 때 설치된 버전이 바뀐 것을 보고 종료 코드 75로 끝납니다. launchd가 이를 비정상 종료로 보고 새 버전으로 다시 시작합니다. Homebrew는 cask 설치 후 명령을 샌드박스에서 실행해 launchd 작업을 직접 다시 시작할 수 없어 이 방식을 씁니다.
+- 앱이나 CLI를 새 버전으로 바꾸면, 감시 프로세스가 다음 조회 때 설치된 버전이 바뀐 것을 보고 launchd에 다시 시작을 요청합니다(`launchctl kickstart -k`). launchd가 감시 프로세스를 끝내고 새 버전으로 띄웁니다. 요청이 실패하면 감시 프로세스가 종료 코드 75로 끝나고, launchd가 비정상 종료로 보고 다시 시작합니다. Homebrew는 cask 설치 후 명령을 샌드박스에서 실행해 launchd 작업을 직접 다시 시작할 수 없어 감시 프로세스가 요청합니다.
+- ⚠️ launchd가 로그인 세션을 "요청 시 실행 전용"으로 두는 동안에는 비정상 종료 후 다시 시작과 등록 직후 실행(RunAtLoad)을 보류합니다. `launchctl print gui/$(id -u)`의 `on-demand count`가 1 이상이면 이 상태입니다(macOS 26.7.1에서 확인). 리뷰엉이가 쓰는 `bootstrap`·`bootout`·`kickstart`는 이 값을 바꾸지 않습니다. 이 상태에서 감시가 멈춰 있으면 `review-owl service restart` 또는 `launchctl kickstart -k gui/$(id -u)/io.github.juhee200.review-owl.agent`로 다시 시작합니다. 업그레이드 후 다시 시작은 launchd에 요청하는 방식이라 보류되지 않습니다. v0.8.0까지의 감시 프로세스는 종료 코드 75만 쓰므로, v0.8.0 이하에서 새 버전으로 올린 직후에는 이 상태에서 감시가 멈춥니다. 위 명령으로 한 번 다시 시작합니다.
 - 실행 명령 앞에 `/bin/sh` 검사를 붙여, CLI 파일이 없으면(앱이나 npm 패키지를 지운 경우) 오류 대신 정상 종료합니다. 그래서 launchd가 실패한 실행을 반복하지 않습니다. 실행 중에 CLI 파일이 2분 넘게 없으면 감시 프로세스가 자동 실행 등록을 지우고 끝납니다.
 - 처음 켜면 이미 열려 있는 내 PR 중 아직 리뷰하지 않은 커밋도 찾아 리뷰합니다. dry-run으로만 리뷰한 커밋은 게시 모드에서 다시 리뷰해 게시합니다.
 

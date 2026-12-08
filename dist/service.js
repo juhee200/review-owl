@@ -171,6 +171,18 @@ export async function installService(runArgs, log) {
     log(`실행 명령: ${[spec.nodePath, spec.scriptPath, ...spec.args].join(' ')}`);
     log(`로그: ${spec.logFile}`);
 }
+/** 이 프로세스가 launchd가 띄운 자동 실행 작업인지 본다. launchd는 작업의 환경 변수 XPC_SERVICE_NAME에 라벨을 넣는다. */
+export function isLaunchdService(env = process.env, platform = process.platform) {
+    return platform === 'darwin' && env['XPC_SERVICE_NAME'] === SERVICE_LABEL;
+}
+/**
+ * launchd에 자동 실행 작업을 끝내고 다시 띄우라고 요청한다.
+ * kickstart는 요청에 의한 실행이라, launchd가 로그인 세션의 KeepAlive·RunAtLoad 실행을 보류하는 동안에도 실행된다.
+ * 실행 중인 작업에는 SIGTERM을 보내고, launchctl은 그 작업이 끝난 뒤에 돌아온다.
+ */
+export function kickstartService(options = {}) {
+    return run('launchctl', ['kickstart', '-k', `${domain()}/${SERVICE_LABEL}`], options);
+}
 /**
  * 등록돼 있으면 새 코드로 다시 시작한다. 도구를 새로 설치한 뒤 직접 다시 시작할 때 쓴다.
  * 앱 업그레이드 뒤에는 감시 프로세스가 버전이 바뀐 것을 보고 스스로 다시 시작한다(cli.ts commandRun).
@@ -179,7 +191,7 @@ export async function installService(runArgs, log) {
 export async function restartService(log) {
     ensureMacOS();
     const registered = await access(plistPath()).then(() => true, () => false);
-    const result = registered ? await run('launchctl', ['kickstart', '-k', `${domain()}/${SERVICE_LABEL}`]) : null;
+    const result = registered ? await kickstartService() : null;
     log(result?.code === 0 ? '자동 실행을 다시 시작했습니다.' : '자동 실행이 등록돼 있지 않아 다시 시작하지 않았습니다.');
 }
 export async function uninstallService(log) {
